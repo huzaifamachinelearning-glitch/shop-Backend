@@ -4,6 +4,23 @@ const { PrismaClient } = require('./generated/prisma');
 const prisma = new PrismaClient();
 const router = express.Router();
 
+const jwt = require('jsonwebtoken');
+
+function adminOnly(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader) return res.status(401).json({ error: 'Login zaroori hai' });
+
+  try {
+    const decoded = jwt.verify(authHeader.split(' ')[1], process.env.JWT_SECRET);
+    if (decoded.role !== 'admin') {
+      return res.status(403).json({ error: 'Sirf admin ye kar sakta hai' });
+    }
+    next();
+  } catch (err) {
+    res.status(401).json({ error: 'Invalid token' });
+  }
+}
+
 // LIST all products (with variants)
 router.get('/', async (req, res) => {
   try {
@@ -33,8 +50,8 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// ADD new product (admin only — abhi ke liye open rakha hai, baad me protect karenge)
-router.post('/', async (req, res) => {
+// ADD new product (admin only)
+router.post('/', adminOnly, async (req, res) => {
   try {
     const { name, description, price, category, imageUrls, variants } = req.body;
     if (!name || !price) {
