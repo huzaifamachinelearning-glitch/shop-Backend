@@ -1,23 +1,9 @@
 const express = require('express');
 const { PrismaClient } = require('./generated/prisma');
+const { auth } = require('./middleware');
 
 const prisma = new PrismaClient();
 const router = express.Router();
-
-function auth(req, res, next) {
-  const jwt = require('jsonwebtoken');
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Login zaroori hai' });
-
-  const token = authHeader.split(' ')[1];
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.userId = decoded.userId;
-    next();
-  } catch (err) {
-    res.status(401).json({ error: 'Invalid token' });
-  }
-}
 
 // GET wishlist
 router.get('/', auth, async (req, res) => {
@@ -32,7 +18,7 @@ router.get('/', auth, async (req, res) => {
         return { ...item, product };
       })
     );
-    res.json(detailed);
+    res.json(detailed.filter((i) => i.product));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Server error' });
@@ -43,6 +29,8 @@ router.get('/', auth, async (req, res) => {
 router.post('/', auth, async (req, res) => {
   try {
     const { productId } = req.body;
+    if (!productId) return res.status(400).json({ error: 'productId chahiye' });
+
     const existing = await prisma.wishlist.findUnique({
       where: { userId_productId: { userId: req.userId, productId } },
     });
@@ -61,7 +49,9 @@ router.post('/', auth, async (req, res) => {
 // REMOVE from wishlist
 router.delete('/:id', auth, async (req, res) => {
   try {
-    await prisma.wishlist.delete({ where: { id: req.params.id } });
+    await prisma.wishlist.deleteMany({
+      where: { id: req.params.id, userId: req.userId },
+    });
     res.json({ success: true });
   } catch (err) {
     console.error(err);

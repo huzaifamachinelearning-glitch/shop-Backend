@@ -1,33 +1,15 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
 const { PrismaClient } = require('./generated/prisma');
+const { auth } = require('./middleware');
 
 const prisma = new PrismaClient();
 const router = express.Router();
 
-// middleware: verify token
-function auth(req, res, next) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ error: 'Login zaroori hai' });
-
-  const token = authHeader.split(' ')[1];
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.userId = decoded.userId;
-    next();
-  } catch (err) {
-    res.status(401).json({ error: 'Invalid token' });
-  }
-}
-
 // GET cart
 router.get('/', auth, async (req, res) => {
   try {
-    const items = await prisma.cartItem.findMany({
-      where: { userId: req.userId },
-    });
+    const items = await prisma.cartItem.findMany({ where: { userId: req.userId } });
 
-    // har item ke saath variant + product info jodna
     const detailed = await Promise.all(
       items.map(async (item) => {
         const variant = await prisma.variant.findUnique({
@@ -38,7 +20,7 @@ router.get('/', auth, async (req, res) => {
       })
     );
 
-    res.json(detailed);
+    res.json(detailed.filter((i) => i.variant));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Server error' });
@@ -48,22 +30,31 @@ router.get('/', auth, async (req, res) => {
 // ADD to cart
 router.post('/', auth, async (req, res) => {
   try {
-    const { variantId, quantity } = req.body;
+    const { variantId } = req.body;
+    const quantity = parseInt(req.body.quantity) || 1;
     if (!variantId) return res.status(400).json({ error: 'variantId chahiye' });
+
+    const variant = await prisma.variant.findUnique({ where: { id: variantId } });
+    if (!variant) return res.status(404).json({ error: 'Variant nahi mila' });
 
     const existing = await prisma.cartItem.findUnique({
       where: { userId_variantId: { userId: req.userId, variantId } },
     });
 
+    const newQty = (existing ? existing.quantity : 0) + quantity;
+    if (newQty > variant.stock) {
+      return res.status(400).json({ error: `Sirf ${variant.stock} bacha hai` });
+    }
+
     let item;
     if (existing) {
       item = await prisma.cartItem.update({
         where: { id: existing.id },
-        data: { quantity: existing.quantity + (quantity || 1) },
+        data: { quantity: newQty },
       });
     } else {
       item = await prisma.cartItem.create({
-        data: { userId: req.userId, variantId, quantity: quantity || 1 },
+        data: { userId: req.userId, variantId, quantity: newQty },
       });
     }
 
@@ -77,12 +68,26 @@ router.post('/', auth, async (req, res) => {
 // UPDATE quantity
 router.put('/:id', auth, async (req, res) => {
   try {
-    const { quantity } = req.body;
-    const item = await prisma.cartItem.update({
-      where: { id: req.params.id },
+    const quantity = parseInt(req.body.quantity);
+    if (!quantity || quantity < 1) {
+      return res.status(400).json({ error: 'Quantity galat hai' });
+    }
+
+    const item = await prisma.cartItem.findFirst({
+      where: { id: req.params.id, userId: req.userId },
+    });
+    if (!item) return res.status(404).json({ error: 'Item nahi mila' });
+
+    const variant = await prisma.variant.findUnique({ where: { id: item.variantId } });
+    if (variant && quantity > variant.stock) {
+      return res.status(400).json({ error: `Sirf ${variant.stock} bacha hai` });
+    }
+
+    const updated = await prisma.cartItem.update({
+      where: { id: item.id },
       data: { quantity },
     });
-    res.json(item);
+    res.json(updated);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Server error' });
@@ -92,7 +97,9 @@ router.put('/:id', auth, async (req, res) => {
 // REMOVE from cart
 router.delete('/:id', auth, async (req, res) => {
   try {
-    await prisma.cartItem.delete({ where: { id: req.params.id } });
+    await prisma.cartItem.deleteMany({
+      where: { id: req.params.id, userId: req.userId },
+    });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
